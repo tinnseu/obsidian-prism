@@ -118,4 +118,27 @@ test('Issue #444: run-tests.mjs separates heavy & timing-sensitive tests into se
   const gatesPlan = buildTestPlan(['--gates']);
   assert.equal(gatesPlan.stage2Files.length, 0);
   assert.ok(gatesPlan.stage1Files.length >= 3);
+
+  assert.equal(ciPlan.stage2ParallelFiles.length, SLOW_INTEGRATION_TESTS.size);
+  assert.equal(ciPlan.stage2SerialFiles.length, TIMING_SENSITIVE_TESTS.size);
+  for (const f of ciPlan.stage2SerialFiles) {
+    assert.equal(TIMING_SENSITIVE_TESTS.has(path.basename(f)), true);
+  }
+
+  const shard1 = buildTestPlan(['--no-gates', '--shard=1/2'], { platform: 'linux', arch: 'x64', cpus: 4 });
+  const shard2 = buildTestPlan(['--no-gates', '--shard=2/2'], { platform: 'linux', arch: 'x64', cpus: 4 });
+  assert.deepEqual([...shard1.stage1Files, ...shard2.stage1Files].sort(), [...ciPlan.stage1Files].sort());
+  assert.deepEqual([...shard1.stage2Files, ...shard2.stage2Files].sort(), [...ciPlan.stage2Files].sort());
+  assert.equal(shard1.stage1Files.some((f) => shard2.stage1Files.includes(f)), false);
+  assert.equal(shard1.stage2Files.some((f) => shard2.stage2Files.includes(f)), false);
+  assert.notEqual(
+    shard1.stage2ParallelFiles.some((f) => path.basename(f) === 'bundle.test.mjs'),
+    shard1.stage2ParallelFiles.some((f) => path.basename(f) === 'macos-installer.test.mjs'),
+    'bundle.test.mjs and macos-installer.test.mjs must land in opposite shards'
+  );
+  assert.notEqual(
+    shard1.stage2ParallelFiles.some((f) => path.basename(f) === 'installer.test.mjs'),
+    shard1.stage2ParallelFiles.some((f) => path.basename(f) === 'install-manifest-atomic.test.mjs'),
+    'installer.test.mjs and install-manifest-atomic.test.mjs must land in opposite shards'
+  );
 });

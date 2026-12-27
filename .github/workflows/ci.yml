@@ -35,7 +35,7 @@ jobs:
         run: npm run version:check
 
   test:
-    name: Node ${{ matrix.node }} (${{ matrix.os }})
+    name: Node ${{ matrix.node }} (${{ matrix.os }}, shard ${{ matrix.shard }}/2)
     needs: gates
     if: github.event.repository.private == false
     runs-on: ${{ matrix.os }}
@@ -44,6 +44,7 @@ jobs:
       matrix:
         os: [ubuntu-24.04, windows-latest, macos-26-intel]
         node: [22]
+        shard: [1, 2]
 
     steps:
       - name: Checkout repository
@@ -62,5 +63,5 @@ jobs:
             exit 1
           fi
 
-      - name: Run full test suite
-        run: node scripts/run-tests.mjs --no-gates
+      - name: Run full test suite (shard ${{ matrix.shard }}/2)
+        run: node scripts/run-tests.mjs --no-gates --shard=${{ matrix.shard }}/2
