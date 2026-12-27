@@ -14,6 +14,28 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  changes:
+    name: Detect Changed Paths
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    outputs:
+      docs_only: ${{ steps.detect.outputs.docs_only }}
+      has_test_os: ${{ steps.detect.outputs.has_test_os }}
+      test_os_json: ${{ steps.detect.outputs.test_os_json }}
+    steps:
+      - name: Checkout repository (shallow diff parents)
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Classify changed paths
+        id: detect
+        env:
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          GITHUB_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: node .github/scripts/ci-changes.mjs
+
   gates:
     name: Architecture & Security Gates
     if: github.event.repository.private == false
@@ -22,6 +44,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Setup Node.js 22
         uses: actions/setup-node@v7
@@ -36,18 +60,20 @@ jobs:
 
   test:
     name: Node ${{ matrix.node }} (${{ matrix.os }})
-    needs: gates
-    if: github.event.repository.private == false
+    needs: changes
+    if: github.event.repository.private == false && needs.changes.outputs.has_test_os == 'true'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-latest, macos-26-intel]
+        os: ${{ fromJSON(needs.changes.outputs.test_os_json) }}
         node: [22]
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Setup Node.js ${{ matrix.node }}
         uses: actions/setup-node@v7
@@ -64,3 +90,30 @@ jobs:
 
       - name: Run full test suite
         run: node scripts/run-tests.mjs --no-gates
+
+  check:
+    name: CI Status
+    if: always() && github.event.repository.private == false
+    needs: [changes, gates, test]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Verify required CI jobs succeeded
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          GATES_RESULT: ${{ needs.gates.result }}
+          TEST_RESULT: ${{ needs.test.result }}
+          HAS_TEST_OS: ${{ needs.changes.outputs.has_test_os }}
+        run: |
+          echo "changes=${CHANGES_RESULT} gates=${GATES_RESULT} test=${TEST_RESULT} has_test_os=${HAS_TEST_OS}"
+          if [[ "${CHANGES_RESULT}" != "success" || "${GATES_RESULT}" != "success" ]]; then
+            echo "::error::Required CI preflight or gates job failed."
+            exit 1
+          fi
+          if [[ "${HAS_TEST_OS}" == "true" && "${TEST_RESULT}" != "success" ]]; then
+            echo "::error::Test matrix failed or did not complete (${TEST_RESULT})."
+            exit 1
+          fi
+          if [[ "${HAS_TEST_OS}" != "true" && "${TEST_RESULT}" != "skipped" && "${TEST_RESULT}" != "success" ]]; then
+            echo "::error::Unexpected test job status (${TEST_RESULT}) when gated off."
+            exit 1
+          fi
