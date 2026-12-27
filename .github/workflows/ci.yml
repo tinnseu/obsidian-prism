@@ -40,9 +40,6 @@ jobs:
     name: Node ${{ matrix.node }} (${{ matrix.os }})
     if: github.event.repository.private == false
     runs-on: ${{ matrix.os }}
-    env:
-      NODE_COMPILE_CACHE: ${{ runner.temp }}/ag-prism-v8-compile-cache
-      AG_PRISM_BUNDLE_CACHE_PATH: ${{ runner.temp }}/ag-prism-bundle-cache/.bundle-cache
     strategy:
       fail-fast: false
       matrix:
@@ -69,7 +66,13 @@ jobs:
           fi
 
       - name: Prewarm sharded bundle cache & V8 compile cache
+        env:
+          NODE_COMPILE_CACHE: ${{ runner.temp }}/ag-prism-v8-compile-cache
+          AG_PRISM_BUNDLE_CACHE_PATH: ${{ runner.temp }}/ag-prism-bundle-cache/.bundle-cache
         run: node scripts/prewarm-ci-cache.mjs
 
       - name: Run full test suite
+        env:
+          NODE_COMPILE_CACHE: ${{ runner.temp }}/ag-prism-v8-compile-cache
+          AG_PRISM_BUNDLE_CACHE_PATH: ${{ runner.temp }}/ag-prism-bundle-cache/.bundle-cache
         run: node scripts/run-tests.mjs --no-gates
