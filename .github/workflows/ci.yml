@@ -22,6 +22,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Setup Node.js 22
         uses: actions/setup-node@v7
@@ -36,18 +38,19 @@ jobs:
 
   test:
     name: Node ${{ matrix.node }} (${{ matrix.os }})
-    needs: gates
     if: github.event.repository.private == false
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-latest, macos-26-intel]
+        os: [ubuntu-24.04, windows-latest, macos-latest]
         node: [22]
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Setup Node.js ${{ matrix.node }}
         uses: actions/setup-node@v7
