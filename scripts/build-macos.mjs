@@ -4,7 +4,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
   ROOT_DIR,
@@ -87,26 +87,62 @@ function ensureMacosTools() {
   return { sdkPath, swiftc, lipo };
 }
 
-function compileUniversalSwift({ swiftc, lipo, sdkPath, sources, frameworks = [], outputPath, stageDir, name }) {
+function execFileAsync(bin, args) {
+  return new Promise((resolve, reject) => {
+    execFile(bin, args, { maxBuffer: 16 * 1024 * 1024 }, (err, stdout, stderr) => {
+      if (stdout) process.stdout.write(stdout);
+      if (stderr) process.stderr.write(stderr);
+      if (err) {
+        const msg = stderr ? `${err.message}\n${stderr}` : err.message;
+        reject(new Error(msg));
+        return;
+      }
+      resolve();
+    });
+  });
+}
+
+async function runSwiftBatchWorker(batchFile) {
+  const { swiftc, lipo, sdkPath, stageDir, targets } = JSON.parse(fs.readFileSync(batchFile, 'utf8'));
   const arches = ['arm64', 'x86_64'];
-  const slices = [];
-  for (const arch of arches) {
-    const sliceOut = path.join(stageDir, `${name}-${arch}`);
-    const args = [
-      '-swift-version', '5',
-      '-O',
-      '-sdk', sdkPath,
-      '-target', `${arch}-apple-macos11.0`,
-    ];
-    for (const fw of frameworks) {
-      args.push('-framework', fw);
+  const slicesByTarget = new Map();
+  const compileJobs = [];
+
+  for (const target of targets) {
+    const slices = [];
+    slicesByTarget.set(target.name, slices);
+    for (const arch of arches) {
+      const sliceOut = path.join(stageDir, `${target.name}-${arch}`);
+      const args = [
+        '-swift-version', '5',
+        '-O',
+        '-sdk', sdkPath,
+        '-target', `${arch}-apple-macos11.0`,
+      ];
+      for (const fw of target.frameworks || []) {
+        args.push('-framework', fw);
+      }
+      args.push(...target.sources, '-o', sliceOut);
+      slices.push(sliceOut);
+      compileJobs.push(execFileAsync(swiftc, args));
     }
-    args.push(...sources, '-o', sliceOut);
-    execFileSync(swiftc, args, { stdio: 'inherit' });
-    slices.push(sliceOut);
   }
-  execFileSync(lipo, ['-create', ...slices, '-output', outputPath], { stdio: 'inherit' });
-  fs.chmodSync(outputPath, 0o755);
+
+  await Promise.all(compileJobs);
+
+  await Promise.all(
+    targets.map(async (target) => {
+      const slices = slicesByTarget.get(target.name);
+      await execFileAsync(lipo, ['-create', ...slices, '-output', target.outputPath]);
+      fs.chmodSync(target.outputPath, 0o755);
+    })
+  );
+}
+
+function compileUniversalSwiftBatch({ swiftc, lipo, sdkPath, stageDir, targets }) {
+  const batchFile = path.join(stageDir, 'swift-batch.json');
+  fs.writeFileSync(batchFile, JSON.stringify({ swiftc, lipo, sdkPath, stageDir, targets }), 'utf8');
+  execFileSync(process.execPath, [__filename, '--internal-swift-batch', batchFile], { stdio: 'inherit' });
 }
 
 function generateIcnsFile(outPath, stageDir) {
@@ -188,27 +224,26 @@ function buildMacosApp({
     const setupMain = path.join(ROOT_DIR, 'installer', 'macos', 'Setup', 'main.swift');
 
     const watcherOut = path.join(stageDir, 'obsidian-prism-watcher');
-    compileUniversalSwift({
-      swiftc,
-      lipo,
-      sdkPath,
-      sources: [commonMiniJson, commonConfigMapValidators, commonCdpClient, commonLaunchGuard, commonRuntimeChannels, watcherMain],
-      frameworks: ['AppKit'],
-      outputPath: watcherOut,
-      stageDir,
-      name: 'watcher',
-    });
-
     const setupOut = path.join(stageDir, 'Obsidian Prism');
-    compileUniversalSwift({
+    compileUniversalSwiftBatch({
       swiftc,
       lipo,
       sdkPath,
-      sources: [commonMiniJson, commonConfigMapValidators, commonCdpClient, commonLaunchGuard, commonRuntimeChannels, commonInstallManifest, setupMain],
-      frameworks: ['Cocoa'],
-      outputPath: setupOut,
       stageDir,
-      name: 'setup',
+      targets: [
+        {
+          name: 'watcher',
+          sources: [commonMiniJson, commonConfigMapValidators, commonCdpClient, commonLaunchGuard, commonRuntimeChannels, watcherMain],
+          frameworks: ['AppKit'],
+          outputPath: watcherOut,
+        },
+        {
+          name: 'setup',
+          sources: [commonMiniJson, commonConfigMapValidators, commonCdpClient, commonLaunchGuard, commonRuntimeChannels, commonInstallManifest, setupMain],
+          frameworks: ['Cocoa'],
+          outputPath: setupOut,
+        },
+      ],
     });
 
     const stagedApp = path.join(stageDir, 'Obsidian Prism.app');
@@ -291,6 +326,10 @@ function buildMacosApp({
 
 if (process.argv[1] && path.resolve(process.argv[1]) === __filename) {
   const args = process.argv.slice(2);
+  if (args[0] === '--internal-swift-batch' && args[1]) {
+    await runSwiftBatchWorker(args[1]);
+    process.exit(0);
+  }
   let dmgOut = path.join(ROOT_DIR, 'Obsidian-Prism-macOS-universal.dmg');
   let appOut = path.join(ROOT_DIR, 'Obsidian Prism.app');
   let createDmg = true;

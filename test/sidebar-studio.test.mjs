@@ -1913,41 +1913,48 @@ test('HTTP Studio returns a structured 413 at the payload limit', async (t) => {
 });
 
 test('daemon mounts safe v2 Sidebar client and still refuses any legacy client containing global permission writers', async () => {
-  const { PrismDaemon } = await import('../sidecars/daemon/main.mjs');
-  const daemon = Object.create(PrismDaemon.prototype);
-  daemon.rootDir = ROOT_DIR;
-  daemon._readCdpFileSig = () => null;
-  daemon.cdp = {
-    buildInjectExpression: () => 'main',
-    buildSidebarStudioExpression: (meta, client) => ({ meta, client }),
-  };
-  daemon.rebuildBundle();
-  // 真实开发仓的 v2 sidebar-client.js 已通过安全守卫（client 为 undefined 表示走默认加载 v2 客户端）
-  assert.equal(daemon._hasSafeV2SidebarClientFile(), true);
-  assert.equal(daemon.sidebarExpr.client, undefined);
-  assert.equal(daemon.sidebarExpr.meta.serviceReady, false);
-
-  // 对缺失 v2 标记或包含旧版 setPrefValues( 的客户端目录，daemon 必须硬拒绝挂载（回退为纯桥接 client: ''）
-  const legacyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-prism-legacy-sb-'));
+  const prevCacheEnv = process.env.AG_PRISM_BUNDLE_CACHE_PATH;
+  delete process.env.AG_PRISM_BUNDLE_CACHE_PATH;
   try {
-    const sbDir = path.join(legacyDir, 'vendor', 'sidebar-studio');
-    fs.mkdirSync(sbDir, { recursive: true });
-    fs.writeFileSync(
-      path.join(sbDir, 'sidebar-client.js'),
-      'const SIDEBAR_STUDIO_CLIENT_V2 = "2.0.0"; host.setPrefValues({ global: 1 });',
-      'utf8'
-    );
-    daemon.rootDir = legacyDir;
+    const { PrismDaemon } = await import('../sidecars/daemon/main.mjs');
+    const daemon = Object.create(PrismDaemon.prototype);
+    daemon.rootDir = ROOT_DIR;
+    daemon._readCdpFileSig = () => null;
+    daemon.cdp = {
+      buildInjectExpression: () => 'main',
+      buildSidebarStudioExpression: (meta, client) => ({ meta, client }),
+    };
     daemon.rebuildBundle();
-    assert.equal(daemon._hasSafeV2SidebarClientFile(), false);
-    assert.equal(daemon.sidebarExpr.client, '');
+    // 真实开发仓的 v2 sidebar-client.js 已通过安全守卫（client 为 undefined 表示走默认加载 v2 客户端）
+    assert.equal(daemon._hasSafeV2SidebarClientFile(), true);
+    assert.equal(daemon.sidebarExpr.client, undefined);
+    assert.equal(daemon.sidebarExpr.meta.serviceReady, false);
 
-    fs.writeFileSync(path.join(sbDir, 'sidebar-client.js'), '// legacy v1 without marker', 'utf8');
-    daemon.rebuildBundle();
-    assert.equal(daemon._hasSafeV2SidebarClientFile(), false);
-    assert.equal(daemon.sidebarExpr.client, '');
+    // 对缺失 v2 标记或包含旧版 setPrefValues( 的客户端目录，daemon 必须硬拒绝挂载（回退为纯桥接 client: ''）
+    const legacyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-prism-legacy-sb-'));
+    try {
+      const sbDir = path.join(legacyDir, 'vendor', 'sidebar-studio');
+      fs.mkdirSync(sbDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(sbDir, 'sidebar-client.js'),
+        'const SIDEBAR_STUDIO_CLIENT_V2 = "2.0.0"; host.setPrefValues({ global: 1 });',
+        'utf8'
+      );
+      daemon.rootDir = legacyDir;
+      daemon.rebuildBundle();
+      assert.equal(daemon._hasSafeV2SidebarClientFile(), false);
+      assert.equal(daemon.sidebarExpr.client, '');
+
+      fs.writeFileSync(path.join(sbDir, 'sidebar-client.js'), '// legacy v1 without marker', 'utf8');
+      daemon.rebuildBundle();
+      assert.equal(daemon._hasSafeV2SidebarClientFile(), false);
+      assert.equal(daemon.sidebarExpr.client, '');
+    } finally {
+      fs.rmSync(legacyDir, { recursive: true, force: true });
+    }
   } finally {
-    fs.rmSync(legacyDir, { recursive: true, force: true });
+    if (prevCacheEnv === undefined) delete process.env.AG_PRISM_BUNDLE_CACHE_PATH;
+    else process.env.AG_PRISM_BUNDLE_CACHE_PATH = prevCacheEnv;
   }
 });
 
