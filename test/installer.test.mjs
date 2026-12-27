@@ -1,4 +1,4 @@
-import test from 'node:test';
+import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -34,6 +34,30 @@ function runExe(exePath, args, timeoutMs = 60000, customEnv = null) {
 }
 
 import { VALIDATORS, buildInstaller } from '../scripts/build-installer.mjs';
+
+let cachedDefaultInstaller = null;
+
+after(() => {
+  if (cachedDefaultInstaller?.cacheDir) {
+    fs.rmSync(cachedDefaultInstaller.cacheDir, { recursive: true, force: true });
+    cachedDefaultInstaller = null;
+  }
+});
+
+function buildOrCopyDefaultInstaller(outputPath) {
+  if (!cachedDefaultInstaller || !fs.existsSync(cachedDefaultInstaller.templatePath)) {
+    const cacheDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-prism-default-installer-cache-'));
+    const templatePath = path.join(cacheDir, 'installer-template.exe');
+    const buildRes = buildInstaller({ outputPath: templatePath });
+    cachedDefaultInstaller = { cacheDir, templatePath, buildRes };
+  }
+  fs.mkdirSync(path.dirname(outputPath), { recursive: true });
+  fs.copyFileSync(cachedDefaultInstaller.templatePath, outputPath);
+  return {
+    ...cachedDefaultInstaller.buildRes,
+    outputPath,
+  };
+}
 
 const require = createRequire(import.meta.url);
 const __filename = fileURLToPath(import.meta.url);
@@ -488,7 +512,7 @@ test(
     const mockCdp = createMockCdpServer();
 
     try {
-      const buildRes = buildInstaller({ outputPath: installerExe });
+      const buildRes = buildOrCopyDefaultInstaller(installerExe);
       assert.ok(fs.existsSync(installerExe));
       assert.ok(buildRes.sizeBytes > 50 * 1024);
 
@@ -892,7 +916,7 @@ test(
     });
 
     try {
-      buildInstaller({ outputPath: installerExe });
+      buildOrCopyDefaultInstaller(installerExe);
       const port = await mockCdp.start();
 
       // Strip all Node.js directories from PATH to simulate a bare Windows machine without system Node.js
@@ -1144,7 +1168,7 @@ test(
     });
 
     try {
-      buildInstaller({ outputPath: installerExe });
+      buildOrCopyDefaultInstaller(installerExe);
 
       const testEnv = {
         ...process.env,
@@ -1804,7 +1828,7 @@ test(
     fs.writeFileSync(redlinePath, '{"archive":true}', 'utf8');
 
     try {
-      buildInstaller({ outputPath: installerExe });
+      buildOrCopyDefaultInstaller(installerExe);
       await runExe(
         installerExe,
         [
@@ -2241,7 +2265,7 @@ test(
     const mockCdp = createMockCdpServer();
 
     try {
-      buildInstaller({ outputPath: installerExe });
+      buildOrCopyDefaultInstaller(installerExe);
       const port = await mockCdp.start();
 
       // 1. --help in English and Chinese

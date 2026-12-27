@@ -1,4 +1,4 @@
-import test from 'node:test';
+import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -7,6 +7,30 @@ import { execFileSync, spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { buildInstaller } from '../scripts/build-installer.mjs';
+
+let cachedDefaultInstaller = null;
+
+after(() => {
+  if (cachedDefaultInstaller?.cacheDir) {
+    fs.rmSync(cachedDefaultInstaller.cacheDir, { recursive: true, force: true });
+    cachedDefaultInstaller = null;
+  }
+});
+
+function buildOrCopyDefaultInstaller(outputPath) {
+  if (!cachedDefaultInstaller || !fs.existsSync(cachedDefaultInstaller.templatePath)) {
+    const cacheDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-prism-harden-installer-cache-'));
+    const templatePath = path.join(cacheDir, 'installer-template.exe');
+    const buildRes = buildInstaller({ outputPath: templatePath });
+    cachedDefaultInstaller = { cacheDir, templatePath, buildRes };
+  }
+  fs.mkdirSync(path.dirname(outputPath), { recursive: true });
+  fs.copyFileSync(cachedDefaultInstaller.templatePath, outputPath);
+  return {
+    ...cachedDefaultInstaller.buildRes,
+    outputPath,
+  };
+}
 
 const require = createRequire(import.meta.url);
 const __filename = fileURLToPath(import.meta.url);
@@ -187,7 +211,7 @@ test(
     let lockedLnkHolder = null;
 
     try {
-      buildInstaller({ outputPath: installerExe });
+      buildOrCopyDefaultInstaller(installerExe);
 
       // 1) Prepare pre-existing read-only + hidden files and legacy sibling directory
       fs.mkdirSync(installDir, { recursive: true });
@@ -1108,7 +1132,7 @@ test(
 
       // Also verify setup rejects an ancestor NTFS junction under installDir
       const installerExe = path.join(tmpDir, 'installer.exe');
-      buildInstaller({ outputPath: installerExe });
+      buildOrCopyDefaultInstaller(installerExe);
       const victimTarget = path.join(tmpDir, 'victim-target');
       fs.mkdirSync(victimTarget, { recursive: true });
       execFileSync('cmd.exe', ['/c', 'mklink', '/J', junctionPath, victimTarget], { stdio: 'ignore' });

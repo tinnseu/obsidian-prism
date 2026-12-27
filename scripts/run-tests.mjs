@@ -60,12 +60,44 @@ export function resolveStage1Concurrency({ platform = process.platform, arch = p
   return Math.min(cap, Math.max(2, count));
 }
 
+export function parseShardSpec(argv = []) {
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    let raw = null;
+    if (typeof arg === 'string' && arg.startsWith('--shard=')) {
+      raw = arg.slice('--shard='.length);
+    } else if (arg === '--shard' && i + 1 < argv.length) {
+      raw = argv[i + 1];
+      i += 1;
+    }
+    if (raw !== null) {
+      const m = /^([1-9]\d*)\/([1-9]\d*)$/.exec(String(raw).trim());
+      if (!m) {
+        throw new Error(`Invalid --shard value "${raw}" (expected K/N with 1 <= K <= N, e.g. --shard=1/2)`);
+      }
+      const index = Number(m[1]);
+      const total = Number(m[2]);
+      if (index < 1 || index > total) {
+        throw new Error(`Invalid --shard range "${raw}" (shard index ${index} must be <= total ${total})`);
+      }
+      return { index, total };
+    }
+  }
+  return null;
+}
+
+function filterByShard(files, shard) {
+  if (!shard || shard.total <= 1) return files;
+  return files.filter((_, idx) => idx % shard.total === shard.index - 1);
+}
+
 export function buildTestPlan(argv = process.argv.slice(2), envOpts = {}) {
   const args = new Set(argv);
   const allMode = args.has('--all');
   const fastMode = !allMode && args.has('--fast');
   const gatesOnly = !allMode && args.has('--gates');
   const skipGates = !allMode && args.has('--no-gates');
+  const shard = parseShardSpec(argv);
 
   const gateFiles = skipGates ? [] : collectTests(path.join(ROOT, 'test', 'gates'));
   const rootTestFiles = gatesOnly
@@ -73,21 +105,31 @@ export function buildTestPlan(argv = process.argv.slice(2), envOpts = {}) {
     : collectTests(path.join(ROOT, 'test'), (name) => !fastMode || !SLOW_INTEGRATION_TESTS.has(name));
 
   const stage1Root = [];
-  const stage2Files = [];
+  const allStage2Files = [];
   for (const rel of rootTestFiles) {
     const base = path.basename(rel);
-    if (SLOW_INTEGRATION_TESTS.has(base) || TIMING_SENSITIVE_TESTS.has(base)) stage2Files.push(rel);
+    if (SLOW_INTEGRATION_TESTS.has(base) || TIMING_SENSITIVE_TESTS.has(base)) allStage2Files.push(rel);
     else stage1Root.push(rel);
   }
+
+  const stage1Concurrency = resolveStage1Concurrency(envOpts);
+  const stage1Files = filterByShard([...gateFiles, ...stage1Root], shard);
+  const stage2Files = filterByShard(allStage2Files, shard);
+  const stage2ParallelFiles = stage2Files.filter((f) => !TIMING_SENSITIVE_TESTS.has(path.basename(f)));
+  const stage2SerialFiles = stage2Files.filter((f) => TIMING_SENSITIVE_TESTS.has(path.basename(f)));
 
   return {
     allMode,
     fastMode,
     gatesOnly,
     skipGates,
-    stage1Concurrency: resolveStage1Concurrency(envOpts),
-    stage1Files: [...gateFiles, ...stage1Root],
+    shard,
+    stage1Concurrency,
+    stage2ParallelConcurrency: stage1Concurrency,
+    stage1Files,
     stage2Files,
+    stage2ParallelFiles,
+    stage2SerialFiles,
   };
 }
 
@@ -115,6 +157,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
   const s1 = runStage(plan.stage1Files, plan.stage1Concurrency);
   if (s1 !== 0) process.exit(s1);
 
-  const s2 = runStage(plan.stage2Files, 1);
-  process.exit(s2);
+  const s2p = runStage(plan.stage2ParallelFiles, plan.stage2ParallelConcurrency);
+  if (s2p !== 0) process.exit(s2p);
+
+  const s2s = runStage(plan.stage2SerialFiles, 1);
+  process.exit(s2s);
 }
